@@ -1,0 +1,2 @@
+dfb1b8ee16777605eaa5a6024a6ee961b9f6e741618380fcf9aaf4ae331413a2  Restrike-Setup-1.2.1-Windows-x64.zip
+728d5b670ddd2411e2f84e314a64e37e8c126ad6e641ce1cf0db8d19a1d4fb72  Restrike-Setup.exe
