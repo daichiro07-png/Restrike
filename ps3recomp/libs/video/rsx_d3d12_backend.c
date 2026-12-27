@@ -1931,17 +1931,19 @@ static LRESULT CALLBACK d3d12_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (g_pad_mouse_captured && LOWORD(lp) == HTCLIENT) { SetCursor(NULL); return TRUE; }
         break;
     }
-    case WM_INPUT: {       /* v153: raw mouse counts for cellPad's mouse-look (no pointer acceleration) */
-        extern volatile long g_pad_raw_mdx, g_pad_raw_mdy, g_pad_raw_wheel;
-        extern volatile int  g_pad_raw_ok;
+    case WM_KILLFOCUS: {
+        extern void ps3_pad_release_mouse(void);
+        ps3_pad_release_mouse();
+        break;
+    }
+    case WM_INPUT: {
+        extern void ps3_pad_raw_mouse(long dx, long dy, long wheel);
         RAWINPUT ri; UINT sz = sizeof(ri);
         if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &sz, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
             ri.header.dwType == RIM_TYPEMOUSE && !(ri.data.mouse.usFlags & MOUSE_MOVE_ABSOLUTE)) {
-            InterlockedExchangeAdd(&g_pad_raw_mdx, (LONG)ri.data.mouse.lLastX);
-            InterlockedExchangeAdd(&g_pad_raw_mdy, (LONG)ri.data.mouse.lLastY);
-            if (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL)
-                InterlockedExchangeAdd(&g_pad_raw_wheel, (LONG)(SHORT)ri.data.mouse.usButtonData);
-            g_pad_raw_ok = 1;
+            const RAWMOUSE* m = &ri.data.mouse;
+            ps3_pad_raw_mouse(m->lLastX, m->lLastY,
+                              (m->usButtonFlags & RI_MOUSE_WHEEL) ? (SHORT)m->usButtonData : 0);
         }
         break;             /* DefWindowProc does the raw-input cleanup */
     }

@@ -13,6 +13,7 @@
 #include "ps3emu/region_addr.h"
 #include <time.h>
 #include "cellPad.h"
+#include "mouse_look.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdlib.h>
@@ -189,14 +190,13 @@ static int pad_host_window_focused(void)
 
 /* v150 KEYBOARD + MOUSE (PAD_KBM, default 1; 0 = the old key map below).
  *   W/A/S/D = left stick (walk), hold Shift = run (full deflection); PAD_RUN_DEFAULT=1 the other way round
- *   mouse   = right stick (camera), left click = R1 (shoot), right click = L1 (aim)
+ *   mouse   = camera, left click = R1 (shoot), right click = L1 (aim)
  *   Space = Cross (jump), F = Square, E = Triangle, C = Circle, R = R2, Q = L2,
  *   Ctrl = d-pad up (Precision), middle click = R3, V = L3, Enter = START, Tab = SELECT.
  *   On the map, mouse motion / WASD pan and the mouse wheel zooms.
- *   Hold Alt to free the mouse pointer. (Esc still closes the window.)
- * The pointer is hidden and re-centred while the game window has focus; mouse motion becomes a
- * right-stick deflection that decays over ~30 ms, with a small offset past the game's stick dead zone.
- * Tuning: PAD_MOUSE_SENS (default 6), PAD_MOUSE_INVERT_Y=1, PAD_MOUSE_DZ (default 22),
+ *   Hold Alt to free the mouse pointer. Esc opens the pause menu.
+ * PAD_MOUSE_NATIVE=1 feeds the camera directly. PAD_MOUSE_SPEED sets sensitivity
+ * (smaller = faster). PAD_MOUSE_DIRECT=0 selects the old byte-based controls.
  * PAD_KBM_WALK (walk deflection 0..127, default 64). Merged into port 0 when a controller is present. */
 static int pad_kbm_on(void);
 static int pad_envi(const char* n, int d);
@@ -216,21 +216,35 @@ static void pad_note_device(int kbm)
 volatile int g_input_pad_kind = 0;
 #endif
 volatile int g_pad_mouse_captured = 0;   /* read by the D3D12 window proc (WM_SETCURSOR) */
-/* v153 RAW MOUSE: the D3D12 window registers for WM_INPUT and adds the device's raw counts here (no Windows
- * pointer acceleration, no counts lost between GetCursorPos and SetCursorPos, no clamping at the screen edge
- * on a fast flick). Used instead of the cursor delta once the first raw packet arrives; PAD_RAWINPUT=0 = off. */
-volatile long g_pad_raw_mdx = 0, g_pad_raw_mdy = 0, g_pad_raw_wheel = 0;
-volatile int  g_pad_raw_ok = 0;
-/* v151 DIRECT MOUSE (PAD_MOUSE_DIRECT, default 1): v150 fed the mouse through the right-stick BYTES, so the game's
- * dead zone, response curve and the stick's full-deflection speed limit applied ("feels like a controller").
- * Now the poll thread only accumulates raw pixel deltas; once per game frame the lifted pad update
- * (func_00152EFC, right after func_001523C0 converts the right stick -- hook at lr 0x153968) calls
- * ps3_pad_mouse_inject(), which writes the stick FLOATS the camera reads (ctrl+0x10 x, +0x14 y [+ = up],
- * +0x18 / +0x1F4 magnitude) from mouse VELOCITY (pixels per second), linear, no dead zone, and allowed past 1.0
- * (PAD_MOUSE_MAX, default 4) so fast flicks turn faster than a stick can. PAD_MOUSE_SPEED = pixels/s that equal
- * a full stick (default 600; lower = faster). Controller right stick still works when the mouse is still. */
-static volatile int s_pad_xinput_merged = 0;   /* v165 diag: a controller owns port 0 (keys/mouse merged) */
-static volatile long s_mdx = 0, s_mdy = 0;   /* accumulated pixels since the last game frame */
+/* WM_INPUT delivers both axes together straight to the game-frame accumulator.
+ * The host poll has its own copy for map panning and button prompts. */
+static SRWLOCK s_motion_lock = SRWLOCK_INIT;
+static MouseMotion s_camera_motion;
+static long s_raw_dx, s_raw_dy, s_raw_wheel;
+static int s_raw_ok;
+void ps3_pad_raw_mouse(long dx, long dy, long wheel)
+{
+    AcquireSRWLockExclusive(&s_motion_lock);
+    s_raw_ok = 1;
+    s_raw_dx += dx;
+    s_raw_dy += dy;
+    s_raw_wheel += wheel;
+    mouse_add(&s_camera_motion, dx, dy);
+    ReleaseSRWLockExclusive(&s_motion_lock);
+}
+
+void ps3_pad_release_mouse(void)
+{
+    AcquireSRWLockExclusive(&s_motion_lock);
+    g_pad_mouse_captured = 0;
+    mouse_capture(&s_camera_motion, 0);
+    s_raw_dx = s_raw_dy = s_raw_wheel = 0;
+    ReleaseSRWLockExclusive(&s_motion_lock);
+}
+
+/* Compatibility mode (PAD_MOUSE_NATIVE=0) feeds the floats at ctrl+0x10,
+ * +0x14 and the magnitudes at +0x18/+0x1F4 from host-time velocity. */
+static volatile int s_pad_xinput_merged = 0;
 /* v152: the game's stick getter (func_00152240) squares the stick (out = v*|v|), so v151's linear velocity turned
  * slow moves into almost nothing and fast ones into a lot ("has to catch up"). We now write sign(v)*sqrt(|v|),
  * which the getter squares back to v: camera speed is linear in mouse speed. And the camera adds a damped spring
@@ -324,31 +338,79 @@ static void pad_mouse_lstick(u32 ctrl, long dx, long dy, double dt, int captured
     vm_write32(ctrl + 0x19C, um.u);
 #undef LSTICK_LOG
 }
+/* The pad update and camera run on the game thread. Snapshot once for both
+ * camera reads. Leave the real stick axes alone, including on mixed input. */
+static MouseLook s_look;
+static int s_native, s_right_stick;
+volatile int g_ui_mouse_native = -1, g_ui_mouse_invert_y = -1;
+
+static float pad_camera_dt(void)
+{
+    /* Same timer 0 delta as main_native.cpp. region_port.py relocates it
+     * for the PSN build. A paused tick produces no turn. */
+    union { u32 u; float f; } dt;
+    dt.u = vm_read32(0x007BC658u);
+    return dt.f;
+}
+
+void ps3_pad_mouse_camera(u32 out)
+{
+    if (!s_look.moving || !g_pad_mouse_captured || s_pad_kbm_map_active) return;
+    union { float f; u32 u; } x, y;
+    x.f = s_look.x;
+    y.f = s_look.y;
+    vm_write32(out, x.u);
+    vm_write32(out + 4, y.u);
+}
+
 void ps3_pad_mouse_inject(u32 ctrl)
 {
-    if (!pad_kbm_on() || !pad_mouse_direct() || !ctrl) return;
-    if (s_pad_kbm_map_active) {
-        InterlockedExchange(&s_mdx, 0);
-        InterlockedExchange(&s_mdy, 0);
-        return;                         /* map consumes the mouse as the left stick */
+    if (!pad_kbm_on() || !pad_mouse_direct() || !ctrl || vm_read32(ctrl + 0x20) != 0) return;
+    static int native_default = -1, invert_default;
+    static float default_speed, s_max = 8.0f;
+    if (native_default < 0) {
+        native_default = pad_envi("PAD_MOUSE_NATIVE", 1);
+        invert_default = pad_envi("PAD_MOUSE_INVERT_Y", 0);
+        const char* e = getenv("PAD_MOUSE_SPEED");
+        default_speed = e ? (float)atof(e) : 450.0f;
+        if (default_speed < 10.0f) default_speed = 10.0f;
+        e = getenv("PAD_MOUSE_MAX");
+        if (e) s_max = (float)atof(e);
+        if (s_max < 1.0f) s_max = 1.0f;
     }
-    if (vm_read32(ctrl + 0x20) != 0) return;               /* pad port 0 only */
-    static LARGE_INTEGER s_f, s_t0; LARGE_INTEGER t;
+    extern volatile int g_ui_mouse_speed;
+    const int speed = g_ui_mouse_speed, invert = g_ui_mouse_invert_y, native = g_ui_mouse_native;
+    const float s_speed = speed > 0 ? (float)speed : default_speed;
+    const int s_inv = invert >= 0 ? invert : invert_default;
+    s_native = native >= 0 ? native : native_default;
+    static LARGE_INTEGER s_f, s_t0;
+    LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
-    if (!s_f.QuadPart) { QueryPerformanceFrequency(&s_f); s_t0 = t; return; }
+    if (!s_f.QuadPart) QueryPerformanceFrequency(&s_f);
     double dt = (double)(t.QuadPart - s_t0.QuadPart) / (double)s_f.QuadPart;
     s_t0 = t;
-    const long dx = InterlockedExchange(&s_mdx, 0), dy = InterlockedExchange(&s_mdy, 0);
-    pad_mouse_lstick(ctrl, dx, dy, dt < 0.004 ? 0.004 : (dt > 0.1 ? 0.1 : dt), g_pad_mouse_captured);   /* v236 */
-    if (!g_pad_mouse_captured || (dx == 0 && dy == 0)) return;
     if (dt < 0.004) dt = 0.004;
     if (dt > 0.1) dt = 0.1;
-    static float s_speed = -1.0f, s_max = 8.0f; static int s_inv = 0;
-    { extern volatile int g_ui_mouse_speed; if (g_ui_mouse_speed > 0 && s_speed > 0.0f) s_speed = (float)g_ui_mouse_speed; }   /* v194 */
-    if (s_speed < 0.0f) { const char* e = getenv("PAD_MOUSE_SPEED"); s_speed = e ? (float)atof(e) : 450.0f; if (s_speed < 10.0f) s_speed = 10.0f;
-                          e = getenv("PAD_MOUSE_MAX"); if (e) s_max = (float)atof(e); if (s_max < 1.0f) s_max = 1.0f;
-                          s_inv = pad_envi("PAD_MOUSE_INVERT_Y", 0);
-                          printf("[cellPad] v151 direct mouse look: full stick = %.0f px/s, cap %.1f\n", s_speed, s_max); fflush(stdout); }
+    AcquireSRWLockExclusive(&s_motion_lock);
+    const MouseMotion motion = mouse_take(&s_camera_motion);
+    const int raw = s_raw_ok;
+    ReleaseSRWLockExclusive(&s_motion_lock);
+    const long dx = motion.dx, dy = motion.dy;
+    const int captured = motion.captured;
+    pad_mouse_lstick(ctrl, dx, dy, dt, captured);
+    if (s_native && captured) {
+        s_look = mouse_look_frame(s_look.moving, dx, dy, (dx || dy) ? pad_camera_dt() : 0,
+                                  s_speed, s_inv);
+        if (s_look.moving) {
+            /* Wake the manual camera branch even for one count. The two
+             * magnitude fields gate input. Direction comes from the hook. */
+            vm_write32(ctrl + 0x18, 0x3F800000u);
+            vm_write32(ctrl + 0x1F4, 0x3F800000u);
+        }
+        return;
+    }
+    s_look = (MouseLook){0};
+    if (!captured || (!dx && !dy)) return;
     float x = (float)((double)dx / dt) / s_speed;
     float y = -(float)((double)dy / dt) / s_speed;             /* mouse down -> look down (stick y + = up) */
     if (s_inv) y = -y;
@@ -376,7 +438,7 @@ void ps3_pad_mouse_inject(u32 ctrl)
           if (now - s_mt >= 250 && s_n < 400) { s_mt = now; s_n++;
               printf("[mousediag] dx %ld dy %ld -> write x %.3f y %.3f | stick conv x %.3f y %.3f | pad bytes rx %u ry %u | ctrl merged %d | inv x%d y%d | raw %d\n",
                      dx, dy, x, y, px.f, py.f, (unsigned)s_host_state[0].analog_rx, (unsigned)s_host_state[0].analog_ry,
-                     s_pad_xinput_merged, inv & 1, (inv >> 1) & 1, g_pad_raw_ok); fflush(stdout); } } }
+                     s_pad_xinput_merged, inv & 1, (inv >> 1) & 1, raw); fflush(stdout); } } }
     vm_write32(ctrl + 0x10, cx.u);
     vm_write32(ctrl + 0x14, cy.u);
     vm_write32(ctrl + 0x18, cm.u);
@@ -391,6 +453,7 @@ void ps3_pad_mouse_inject(u32 ctrl)
  * Controller stick unchanged. PAD_MOUSE_RAWTURN=0 = off. */
 int ps3_pad_mouse_raw_turn(void)
 {
+    if (s_native) return s_look.moving || (s_look.stopping && !s_right_stick);
     static int on = -1;
     if (on < 0) { on = pad_envi("PAD_MOUSE_RAWTURN", 1);
                   printf("[cellPad] v153 mouse raw turn (no turn acceleration / axis snap): %s\n", on ? "ON" : "off"); fflush(stdout); }
@@ -428,7 +491,10 @@ int ps3_pad_game_dz(uint32_t site, double m, double* out)
      * counted as steering all the time: the camera never went back to its own mode and, on letting go of aim, froze at the angle it
      * had in the middle of the way back (a jerk). So the first step beside the centre is still zero. */
     const int rest = m < 0.012;
-    if (site == PGM(0x153968u) && !rest && m > (pct >= 100 ? 2.0 : pct * 0.01)) s_rstick_active_ms = GetTickCount64();
+    if (site == PGM(0x153968u)) {
+        s_right_stick = !rest && pct < 100 && m > pct * 0.01;
+        if (s_right_stick) s_rstick_active_ms = GetTickCount64();
+    }
     if (pct == 35) return 0;                                   /* the game's own code */
     if (pct >= 100 || rest) { *out = -1.0; return 1; }         /* clamped to 0 by the game */
     const float d = (float)pct * 0.01f, f = d < 0.85f ? 0.85f : 1.0f;
@@ -446,7 +512,7 @@ static float pad_cam_accel_set(void)
  * skips that (tools/pad_hooks.py makes the decayed value negative, so the new one wins). */
 int ps3_pad_no_decay(uint32_t site)
 {
-    return site == PGM(0x153968u) && pad_cam_accel_set() == 0.0f;
+    return site == PGM(0x153968u) && (s_look.moving || pad_cam_accel_set() == 0.0f);
 }
 /* only while the right stick turns the camera (as the mouse's v153): the game's own camera moves (turning back
  * behind Cole, scripted turns) keep their acceleration */
@@ -458,7 +524,7 @@ void ps3_pad_mouse_cam_spring(u32 cam)
 {
     static int on = -1;
     if (on < 0) on = pad_envi("PAD_MOUSE_NOSPRING", 1);
-    if (!cam) return;
+    if (!cam || s_native) return;   /* preserve the aim zoom spring */
     const unsigned long long now = GetTickCount64();
     /* local: not for the right stick. This spring (cam+0x250) is the camera's POSITION ease, seeded when the camera
      * changes spot (aim zoom in / out, func_00073AB8 loc_00075418); turning does not feed it, so clearing it while
@@ -494,11 +560,14 @@ static void pad_poll_kbm(int merge)
                       s_run_default = pad_envi("PAD_RUN_DEFAULT", 0) != 0; }
     { extern volatile int g_ui_run_default; if (g_ui_run_default >= 0) s_run_default = g_ui_run_default; }   /* settings menu */
     const int focused = pad_host_window_focused();
-    const long raw_dx = InterlockedExchange(&g_pad_raw_mdx, 0), raw_dy = InterlockedExchange(&g_pad_raw_mdy, 0);
-    const long raw_wheel = InterlockedExchange(&g_pad_raw_wheel, 0);
+    AcquireSRWLockExclusive(&s_motion_lock);
+    const long raw_dx = s_raw_dx, raw_dy = s_raw_dy, raw_wheel = s_raw_wheel;
+    const int raw_ok = s_raw_ok;
+    s_raw_dx = s_raw_dy = s_raw_wheel = 0;
+    ReleaseSRWLockExclusive(&s_motion_lock);
     if (!focused) {
         s_pad_kbm_map_active = 0;
-        g_pad_mouse_captured = 0;
+        ps3_pad_release_mouse();
         s_mx = s_my = 0.0f;
         if (!merge) {
             hs->buttons = 0;
@@ -556,6 +625,10 @@ static void pad_poll_kbm(int merge)
     if (s_map_mode && (KD('C') || KD(VK_ESCAPE) || KD(VK_BACK))) s_map_mode = 0;
     if (s_map_mode && !paused_now && input_now >= s_map_pending_until) s_map_mode = 0;
     const int map_now = s_map_mode && (paused_now || input_now < s_map_pending_until);
+    if (s_pad_kbm_map_active != map_now) {
+        ps3_pad_release_mouse();
+        s_mx = s_my = 0.0f;
+    }
     s_pad_kbm_map_active = map_now;
     static const int mk_vk[5] = { 'W', 'A', 'S', 'D', VK_RETURN };
     for (int i = 0; i < 5; i++) {
@@ -580,12 +653,16 @@ static void pad_poll_kbm(int merge)
     if (KD('C'))         btns |= CELL_PAD_CTRL_CIRCLE;
     if (KD('F'))        btns |= CELL_PAD_CTRL_SQUARE;
     if (KD('E'))        btns |= CELL_PAD_CTRL_TRIANGLE;
-    if (!s_menu_free && KD(VK_RBUTTON)) btns |= CELL_PAD_CTRL_L1;
-    if (!s_menu_free && !s_lmb_block && KD(VK_LBUTTON)) btns |= CELL_PAD_CTRL_R1;
+    extern volatile int g_uiov_menu_open;
+    const int alt = KD(VK_MENU);
+    const int mouse_buttons = !alt && !s_menu_free && !g_uiov_menu_open && !paused_now && !map_now;
+    if (!mouse_buttons && KD(VK_LBUTTON)) s_lmb_block = 1;
+    if (mouse_buttons && KD(VK_RBUTTON)) btns |= CELL_PAD_CTRL_L1;
+    if (mouse_buttons && !s_lmb_block && KD(VK_LBUTTON)) btns |= CELL_PAD_CTRL_R1;
     if (KD('Q'))        btns |= CELL_PAD_CTRL_L2;
     if (KD('R'))        btns |= CELL_PAD_CTRL_R2;
     if (KD('V'))        btns |= CELL_PAD_CTRL_L3;
-    if (!s_menu_free && KD(VK_MBUTTON)) btns |= CELL_PAD_CTRL_R3;
+    if (mouse_buttons && KD(VK_MBUTTON)) btns |= CELL_PAD_CTRL_R3;
     if (MK_GAME(4) || KD(VK_ESCAPE)) btns |= CELL_PAD_CTRL_START;   /* v155: Esc = Start (pause) */
     if (KD(VK_TAB))     btns |= CELL_PAD_CTRL_SELECT;
     /* left stick */
@@ -603,56 +680,47 @@ static void pad_poll_kbm(int merge)
         const float n = (lx != 0.0f && ly != 0.0f) ? 0.70710678f : 1.0f;
         lx *= mag * n; ly *= mag * n;
     }
-    /* mouse -> right stick */
-    const int alt = KD(VK_MENU);
+    /* Mouse capture, map panning and the cursor fallback. */
 #undef KD
     HWND fg = GetForegroundWindow();
     int have_mouse = 0;
-    extern volatile int g_uiov_menu_open;   /* v194: settings menu open -> free the mouse pointer */
-    if (fg && !alt && !s_menu_free && !g_uiov_menu_open) {
+    if (fg && !alt && !s_menu_free && !g_uiov_menu_open && (!paused_now || map_now)) {
         RECT rc; POINT c, p;
         if (GetClientRect(fg, &rc) && rc.right > 8 && rc.bottom > 8) {
             c.x = (rc.right - rc.left) / 2; c.y = (rc.bottom - rc.top) / 2;
             ClientToScreen(fg, &c);
             if (GetCursorPos(&p)) {
-                if (g_pad_mouse_captured && pad_mouse_direct()) {
-                    if (map_now) {
-                        const float dx = (float)(g_pad_raw_ok ? raw_dx : p.x - c.x);
-                        const float dy = (float)(g_pad_raw_ok ? raw_dy : p.y - c.y);
-                        s_mx = s_mx * 0.6f + dx * (float)s_sens;
-                        s_my = s_my * 0.6f + (s_inv ? -dy : dy) * (float)s_sens;
-                    } else if (g_pad_raw_ok) {   /* v153: raw device counts */
-                        InterlockedExchangeAdd(&s_mdx, raw_dx);
-                        InterlockedExchangeAdd(&s_mdy, raw_dy);
-                        s_mx = s_my = 0.0f;
-                    } else {
-                        InterlockedExchangeAdd(&s_mdx, (long)(p.x - c.x));
-                        InterlockedExchangeAdd(&s_mdy, (long)(p.y - c.y));
-                        s_mx = s_my = 0.0f;
-                    }
-                } else if (g_pad_mouse_captured) {
-                    const float dx = (float)(p.x - c.x), dy = (float)(p.y - c.y);
+                const int direct = !map_now && pad_mouse_direct();
+                if (g_pad_mouse_captured && !direct) {
+                    const int raw_map = map_now && pad_mouse_direct() && raw_ok;
+                    const float dx = (float)(raw_map ? raw_dx : p.x - c.x);
+                    const float dy = (float)(raw_map ? raw_dy : p.y - c.y);
+                    const int invert = g_ui_mouse_invert_y >= 0 ? g_ui_mouse_invert_y : s_inv;
                     s_mx = s_mx * 0.6f + dx * (float)s_sens;
-                    s_my = s_my * 0.6f + (s_inv ? -dy : dy) * (float)s_sens;
+                    s_my = s_my * 0.6f + (!map_now && invert ? -dy : dy) * (float)s_sens;
                 } else { s_mx = s_my = 0.0f; }
                 if (p.x != c.x || p.y != c.y) SetCursorPos(c.x, c.y);
+                AcquireSRWLockExclusive(&s_motion_lock);
+                if (!s_raw_ok && direct) mouse_add(&s_camera_motion, p.x - c.x, p.y - c.y);
+                mouse_capture(&s_camera_motion, direct);
                 g_pad_mouse_captured = 1;
+                ReleaseSRWLockExclusive(&s_motion_lock);
                 have_mouse = 1;
             }
         }
     }
-    if (!have_mouse) { g_pad_mouse_captured = 0; s_mx = s_my = 0.0f; }
+    if (!have_mouse) { ps3_pad_release_mouse(); s_mx = s_my = 0.0f; }
     float rx = 0.0f, ry = 0.0f;
     if (s_mx > 0.5f || s_mx < -0.5f) rx = (s_mx > 0 ? 1.0f : -1.0f) * (float)s_dz + s_mx;
     if (s_my > 0.5f || s_my < -0.5f) ry = (s_my > 0 ? 1.0f : -1.0f) * (float)s_dz + s_my;
     const int mouse_motion = (rx != 0.0f || ry != 0.0f);
     static float s_map_zoom = 0.0f;
     static unsigned long long s_map_zoom_until = 0;
-    if (map_now && raw_wheel) {
+    if (have_mouse && map_now && raw_wheel) {
         s_map_zoom = raw_wheel > 0 ? -127.0f : 127.0f;
         s_map_zoom_until = input_now + 100;
     }
-    if (!map_now || input_now >= s_map_zoom_until) s_map_zoom = 0.0f;
+    if (!have_mouse || !map_now || input_now >= s_map_zoom_until) s_map_zoom = 0.0f;
     if (map_now) {
         if (mouse_motion) { lx = rx; ly = ry; }
         rx = 0.0f; ry = s_map_zoom;             /* wheel -> right-stick vertical zoom */

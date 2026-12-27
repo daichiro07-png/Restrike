@@ -530,12 +530,28 @@ const CONTROLS: &[Row] = &[
         fallback: 0,
     },
     Row {
+        key: "PAD_MOUSE_NATIVE",
+        label: "Mouse Look",
+        hint: "Native sends mouse movement directly to the camera. Stick uses the previous controls.",
+        vals: &["1", "0"],
+        names: &["Native", "Stick"],
+        fallback: 0,
+    },
+    Row {
         key: "PAD_MOUSE_SPEED",
         label: "Mouse Speed",
         hint: "How fast the camera follows the mouse.",
         vals: &["900", "650", "450", "325", "225"],
         names: &["1 (Slow)", "2", "3", "4", "5 (Fast)"],
         fallback: 2,
+    },
+    Row {
+        key: "PAD_MOUSE_INVERT_Y",
+        label: "Invert Mouse Y",
+        hint: "Move the mouse up to look down.",
+        vals: &["0", "1"],
+        names: &["Off", "On"],
+        fallback: 0,
     },
     Row {
         key: "PAD_RUN_DEFAULT",
@@ -695,7 +711,9 @@ const INI_ORDER: &[&str] = &[
     "KBM_GLYPHS",
     "PAD_ICONS",
     "PAD_CROSS",
+    "PAD_MOUSE_NATIVE",
     "PAD_MOUSE_SPEED",
+    "PAD_MOUSE_INVERT_Y",
     "PAD_RUN_DEFAULT",
     "PAD_PORT_DZ",
     "PAD_DZ_RIGHT",
@@ -1095,6 +1113,22 @@ mod tests {
         assert!(!s.dirty());
         assert!(s.launch.disc_art().is_none());
         assert_eq!(s.summary(), "1080p, no frame rate limit");
+        let _ = std::fs::remove_dir_all(&s.launch.root);
+    }
+
+    #[test]
+    fn mouse_look_defaults_and_overrides() {
+        let mut s = state("mouse", "");
+        let mode = row(&s, "PAD_MOUSE_NATIVE");
+        let invert = row(&s, "PAD_MOUSE_INVERT_Y");
+        assert_eq!(mode.names[s.get(mode)], "Native");
+        assert_eq!(invert.names[s.get(invert)], "Off");
+        s.set(mode, 1);
+        s.set(invert, 1);
+        s.save().unwrap();
+        let again = State::new(Launch::load(&s.launch.root).unwrap());
+        assert_eq!(mode.names[again.get(mode)], "Stick");
+        assert_eq!(invert.names[again.get(invert)], "On");
         let _ = std::fs::remove_dir_all(&s.launch.root);
     }
 
