@@ -2,6 +2,16 @@
 
 The section of a version becomes the text of its GitHub release, which the launcher shows under Updates.
 
+## 1.2.1
+
+**Native mouse look for Windows x64**
+
+- Mouse movement now goes directly to the camera. Adjust **Mouse Speed** and **Invert Mouse Y** under **Settings** > **Controls** or press **F12** in game.
+- Choose **Mouse Look** > **Stick** to use the previous controls.
+- This build gets updates from **daichiro07-png/Restrike**. Choose a separate folder if you already have another fork installed. Use **Saves** > **Copy from another install** to bring over your progress.
+
+The new camera controls have been checked with automated tests. In-game testing on Windows is still needed.
+
 ## 1.2.0
 
 Brings in a newer version of inFAMOUSreborn Tuned by dombom645, and our own fixes.

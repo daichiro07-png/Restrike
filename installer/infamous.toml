@@ -22,7 +22,7 @@
 # The port's own name and version. A release is this version tagged as v<version> on GitHub; the launcher
 # offers an update when the newest release is higher than this.
 name = "Restrike"
-version = "1.2.0"
+version = "1.2.1"
 
 [game]
 title = "inFamous"
@@ -605,7 +605,7 @@ files = [
 # The launcher and `infamous-installer update` offer the newest GitHub *release* of this repository.
 # The port's files come from the release's tag, the launcher and installer programs from its attached files.
 # `branch` is only used by `infamous-installer update --branch <name>` (testing).
-repo = "Drakfix/Restrike"
+repo = "daichiro07-png/Restrike"
 branch = "main"
 # Folder inside the repository that holds this tree ("" = the repository root).
 path = ""

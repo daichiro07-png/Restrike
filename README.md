@@ -24,7 +24,9 @@ You build the game on your own PC from that copy. The game and its data files ar
 
 > **Work in progress.**
 >
-> Please report problems [here](https://github.com/Drakfix/Restrike/issues), not to dombom645 or whompay.
+> This fork of [Restrike](https://github.com/Drakfix/Restrike) adds native mouse look. Updates come from
+> [daichiro07-png/Restrike](https://github.com/daichiro07-png/Restrike/releases). Install it in a separate folder
+> and use **Saves** > **Copy from another install** to transfer progress.
 
 ## What Restrike adds
 
@@ -141,8 +143,8 @@ dombom645's own version is on [their Releases page](https://github.com/dombom645
 
 ### With RecompLauncher
 
-[RecompLauncher](https://recomplauncher.com) is a launcher for many recompiled games. Every release has a zip for it, and
-you need neither Setup nor Python there.
+[RecompLauncher](https://recomplauncher.com) is a launcher for many recompiled games. For releases with a RecompLauncher zip,
+you need neither Setup nor Python there. For version 1.2.1, use **Restrike-Setup.exe** above.
 
 Restrike is not in RecompLauncher's list yet, so for now you add it by hand: download **Restrike-(version)-Windows-x64.zip** from
 [Releases](../../releases/latest), unpack it into a folder that can stay there, turn on the developer tools in RecompLauncher

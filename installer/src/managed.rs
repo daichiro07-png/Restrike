@@ -335,7 +335,7 @@ fn run(root: &Path, args: &[String]) -> std::result::Result<(), Stop> {
         } else if e.contains("RPCS3 finished but") {
             Stop::Input("unlock", "RPCS3 could not unlock your copy. Start the game in RPCS3 once, or choose a decrypted EBOOT.elf.".into())
         } else {
-            Stop::Other(format!("{e}\nSetting up stopped here. Press Set Up again: it continues where it stopped. If it stops at the same place, please report it with the full log: https://github.com/{}/issues", m.update_repo.as_deref().unwrap_or("Drakfix/Restrike")))
+            Stop::Other(format!("{e}\nSetting up stopped here. Press Set Up again: it continues where it stopped. If it stops at the same place, please report it with the full log: https://github.com/{}/issues", m.update_repo.as_deref().unwrap_or("daichiro07-png/Restrike")))
         }
     })?;
     if !ready(root, &link) {

@@ -1492,7 +1492,7 @@ mod manifest_tests {
     #[test]
     fn shipped_manifest_has_update_section() {
         let m = shipped_manifest();
-        assert_eq!(m.update_repo.as_deref(), Some("Drakfix/Restrike"));
+        assert_eq!(m.update_repo.as_deref(), Some("daichiro07-png/Restrike"));
         assert_eq!(m.update_branch, "main");
         assert_eq!(m.update_path, "");
         assert_eq!(m.product, "Restrike");
