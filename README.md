@@ -264,6 +264,14 @@ Saves that are replaced are backed up first. Backups are in `infamous-recomp\gam
 `Restrike.exe --play` or `Play Restrike.cmd` starts the game straight away. The first start prepares the shaders,
 so it takes a little longer. Controllers work as on the console, and keyboard and mouse are supported.
 
+**Mouse look** defaults to **Native** on Windows. The camera reads mouse movement directly, without the
+right stick's response curve, turn acceleration or speed cap. Adjust **Mouse Speed** and **Invert Mouse Y** under
+**Settings** > **Controls** in the launcher or with **F12** in the game. Choose **Mouse Look** > **Stick** to restore the
+previous controls. The same setting in `settings.ini` is `PAD_MOUSE_NATIVE=1` for Native or `0` for Stick.
+
+Hold the right mouse button to aim and click the left button to shoot. Hold **Alt** to release the pointer.
+On the map (**Tab**), move the mouse to pan and use the wheel to zoom.
+
 **F10** opens the in-game trainer: God Mode, Infinite Energy, Refill Health,
 Max Health x2/x5/x10, Add XP, Karma +/-, Kill Enemies / Civilians, Super Speed
 and Player Model (play as Zeke, Trish, Kessler, Alden or John). Set `TRAINER=0`

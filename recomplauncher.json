@@ -374,6 +374,17 @@
       "defaults": { "PAD_CROSS": "0" }
     },
     {
+      "id": "pad_mouse_native",
+      "label": "Mouse Look",
+      "group": "Controls",
+      "help": "Native sends mouse movement directly to the camera. Stick uses the previous controls.",
+      "choices": [
+        { "label": "Native", "set": { "PAD_MOUSE_NATIVE": "1" } },
+        { "label": "Stick", "set": { "PAD_MOUSE_NATIVE": "0" } }
+      ],
+      "defaults": { "PAD_MOUSE_NATIVE": "1" }
+    },
+    {
       "id": "pad_mouse_speed",
       "label": "Mouse Speed",
       "group": "Controls",
@@ -386,6 +397,17 @@
         { "label": "5 (Fast)", "set": { "PAD_MOUSE_SPEED": "225" } }
       ],
       "defaults": { "PAD_MOUSE_SPEED": "450" }
+    },
+    {
+      "id": "pad_mouse_invert_y",
+      "label": "Invert Mouse Y",
+      "group": "Controls",
+      "help": "Move the mouse up to look down.",
+      "choices": [
+        { "label": "Off", "set": { "PAD_MOUSE_INVERT_Y": "0" } },
+        { "label": "On", "set": { "PAD_MOUSE_INVERT_Y": "1" } }
+      ],
+      "defaults": { "PAD_MOUSE_INVERT_Y": "0" }
     },
     {
       "id": "pad_run_default",
